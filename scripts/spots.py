@@ -457,7 +457,10 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
     cache_dir.mkdir(parents=True, exist_ok=True)
     result = []
     for i, s in enumerate(spots):
-        key = hashlib.sha1(f"{IMG_VERSION}|{s['kind']}|{s['name']}|{s['lat']:.5f}|{s['lon']:.5f}|{s.get('photo_id', '')}|{s.get('url', '')}|{s.get('author', '')}".encode()).hexdigest()[:16]
+        kstr = f"{IMG_VERSION}|{s['kind']}|{s['name']}|{s['lat']:.5f}|{s['lon']:.5f}"
+        if s.get("form"):  # マイマップ分は以前のキャッシュをそのまま使えるよう、フォーム分だけ項目を足す
+            kstr += f"|{s['photo_id']}|{s['url']}|{s['author']}"
+        key = hashlib.sha1(kstr.encode()).hexdigest()[:16]
         cj, cm = cache_dir / f"{key}.jpg", cache_dir / f"{key}.json"
         try:
             if cj.exists() and cm.exists():
