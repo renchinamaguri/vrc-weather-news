@@ -105,12 +105,13 @@
         "label": "観光地",
         "mid": "1liEUXFVSA0vza8H0tO-_bP8aDS2L4w0"
       }
-    ]
+    ],
+    "form_csv": "https://docs.google.com/spreadsheets/d/e/2PACX-1vT27V4wr-zr-xcfxcVnpBOXnFcMecfOkAOfIgP7hWWRMFvFIDWtFKaOGmf7Oxtv7j-qCcXkAXV8x-J2/pub?gid=0&single=true&output=csv"
   },
   "contribute": {
     "title": "みんなで作る 北陸おすすめマップ",
-    "text": "あなたのおすすめのお店・観光地を、地図に書き込んでください！\n書き込んだスポットは、このボードでご紹介します。",
-    "url_food": "https://www.google.com/maps/d/edit?mid=15nrOEztHaqdyEEg9HlsFc2vjMGRkm_Q",
-    "url_sight": "https://www.google.com/maps/d/edit?mid=1liEUXFVSA0vza8H0tO-_bP8aDS2L4w0"
+    "text": "あなたのおすすめのお店・観光地を、写真と一緒にフォームから送ってください！\n確認したものから、このボードでご紹介します。",
+    "url_food": "https://docs.google.com/forms/d/e/1FAIpQLSdh87EliGuXG2kERniXzEHq1jFNc9Mf8dRaPfX6tHwBIVH7Tg/viewform",
+    "url_sight": "https://docs.google.com/forms/d/e/1FAIpQLSdh87EliGuXG2kERniXzEHq1jFNc9Mf8dRaPfX6tHwBIVH7Tg/viewform"
   }
 }

@@ -138,6 +138,8 @@ def genre_of(s: dict) -> str:
 
 
 def maps_url(s: dict) -> str:
+    if s.get("url"):
+        return s["url"]
     return f"https://www.google.com/maps/search/?api=1&query={s['lat']:.6f},{s['lon']:.6f}"
 
 
@@ -329,18 +331,72 @@ def mapillary_photo(lat: float, lon: float, kind: str, fetch=_http):
     return im, f"{who} / CC BY-SA 4.0 (Mapillary)"
 
 
+# ---------- フォーム投稿(管理者が「掲載=OK」にしたものだけが公開CSVに出る) ----------
+MAP_HOSTS = ("maps.app.goo.gl", "goo.gl", "www.google.com", "google.com", "maps.google.com",
+             "www.google.co.jp", "google.co.jp", "maps.google.co.jp")
+KIND_JA = {"グルメ": "food", "観光地": "sight"}
+
+
+def _drive_id(url: str) -> str:
+    m = re.search(r"(?:id=|/d/)([A-Za-z0-9_-]{20,})", url or "")
+    return m.group(1) if m else ""
+
+
+def load_form_spots(csv_url: str, fetch=_http) -> tuple:
+    """公開CSV(スポット名,種類,県,Googleマップのリンク,紹介文,写真,投稿者名,タイムスタンプ)を読む。"""
+    import csv
+    import io
+    import urllib.parse
+    rows = list(csv.reader(io.StringIO(fetch(csv_url, 30).decode("utf-8-sig"))))
+    out, errs = [], []
+    for r in rows[1:]:
+        r = (r + [""] * 8)[:8]
+        name, kind_ja, pref, link, desc, photo, author, ts = [x.strip() for x in r]
+        if not name:
+            continue
+        kind = KIND_JA.get(kind_ja)
+        host = urllib.parse.urlparse(link).netloc.lower()
+        if not kind or pref not in ("新潟", "富山", "石川", "福井"):
+            errs.append(f"form {name}: 種類/県が不正"); continue
+        if host not in MAP_HOSTS or ("goo.gl" == host and "/maps" not in link):
+            errs.append(f"form {name}: Googleマップ以外のリンクのため除外"); continue
+        fid = _drive_id(photo.split(",")[0])
+        if not fid:
+            errs.append(f"form {name}: 写真がありません"); continue
+        out.append({"kind": kind, "pref": pref, "name": _text(name, 40), "desc": _text(desc, 150),
+                    "url": link, "photo_id": fid, "author": _text(author, 20) or "匿名", "ts": ts,
+                    "lat": 0.0, "lon": 0.0, "form": True})
+    out.sort(key=lambda x: x["ts"], reverse=True)  # 新しい投稿を優先
+    return out, errs
+
+
+def form_photo(s: dict, fetch=_http):
+    from PIL import Image, ImageOps
+    try:
+        import pillow_heif  # iPhone の HEIC 写真用
+        pillow_heif.register_heif_opener()
+    except Exception:
+        pass
+    raw = fetch(f"https://drive.google.com/uc?export=download&id={s['photo_id']}", 40)
+    im = Image.open(io.BytesIO(raw))
+    im = ImageOps.exif_transpose(im).convert("RGB")
+    return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s['author']}（投稿）"
+
+
 def build_image(s: dict, fetch=_http) -> tuple:
     """(合成画像, クレジット文) を返す。"""
     from PIL import Image
     photo, credit = None, ""
-    if True:  # グルメも検索する(見つかるのは有名店だけ)
+    if s.get("form"):
+        photo, credit = form_photo(s, fetch)
+    if photo is None and not s.get("form"):  # グルメも検索する(見つかるのは有名店だけ)
         try:
             r = commons_photo(s["lat"], s["lon"], s["name"], fetch, near_ok=(s["kind"] == "sight"))
             if r:
                 photo, credit = r
         except Exception as e:
             print("WARN commons", s["name"], e, file=sys.stderr)
-    if photo is None:
+    if photo is None and not s.get("form"):
         try:
             r = mapillary_photo(s["lat"], s["lon"], s["kind"], fetch)
             if r:
@@ -380,6 +436,18 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
             if kc.exists():
                 raw += parse_kml(kc.read_bytes(), m["kind"])
     spots, dropped = clean(raw)
+    if cfg.get("form_csv"):
+        try:
+            _pip("pillow_heif", "pillow-heif")
+        except Exception:
+            pass
+        try:
+            fs, ferr = load_form_spots(cfg["form_csv"], fetch)
+            errors += ferr
+            have = {(x["kind"], x["name"]) for x in fs}
+            spots = fs + [x for x in spots if (x["kind"], x["name"]) not in have]
+        except Exception as e:
+            errors.append(f"form csv: {e}")
     spots = spots[: cfg.get("max_slots", 200)]
 
     img_dir = out_dir / "img"
@@ -389,7 +457,7 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
     cache_dir.mkdir(parents=True, exist_ok=True)
     result = []
     for i, s in enumerate(spots):
-        key = hashlib.sha1(f"{IMG_VERSION}|{s['kind']}|{s['name']}|{s['lat']:.5f}|{s['lon']:.5f}".encode()).hexdigest()[:16]
+        key = hashlib.sha1(f"{IMG_VERSION}|{s['kind']}|{s['name']}|{s['lat']:.5f}|{s['lon']:.5f}|{s.get('photo_id', '')}|{s.get('url', '')}|{s.get('author', '')}".encode()).hexdigest()[:16]
         cj, cm = cache_dir / f"{key}.jpg", cache_dir / f"{key}.json"
         try:
             if cj.exists() and cm.exists():
