@@ -290,7 +290,7 @@ def main() -> int:
 
     wd = "月火水木金土日"[tomorrow.weekday()]
     credit = "Weather data by Open-Meteo.com (CC BY 4.0)"
-    spot_credit = "スポット: 作者のGoogleマイマップ / 地図・航空写真: 地理院タイル(国土地理院) / 写真: 投稿者・Wikimedia Commons・Mapillary"
+    spot_credit = "スポット: 作者のGoogleマイマップ / 地図・航空写真: 地理院タイル(国土地理院・淡色地図ほか) / 写真: 投稿者・Wikimedia Commons・Mapillary"
     if any(w["tomorrow"]["source"] == "JMA" for w in weather):
         credit = "明日の予報: 気象庁 / 現在の天気: Open-Meteo.com (CC BY 4.0) / 地図: 地球地図日本"
 
@@ -315,6 +315,7 @@ def main() -> int:
         "spots": spots,
         "contribute": contribute,
         "spot_credit": spot_credit,
+        "map": spots_mod.map_info(len(spots)),
     }
     (OUT_DIR / "spots.json").write_text(json.dumps(spots_data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     (OUT_DIR / "data.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")

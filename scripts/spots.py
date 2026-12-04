@@ -412,6 +412,104 @@ def build_image(s: dict, fetch=_http) -> tuple:
     return tex, credit
 
 
+# ---------- 北陸全体の地図とピン用サムネイル ----------
+MAP_Z = 9
+MAP_BBOX = (135.35, 35.25, 140.15, 38.60)  # 西経, 南緯, 東経, 北緯
+MAP_URL = "https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png"
+MAP_CREDIT = "地図: 地理院タイル 淡色地図(国土地理院)"
+THUMB, ATLAS_COLS = 128, 16
+
+
+def _world_px(lat: float, lon: float, z: int = MAP_Z) -> tuple:
+    n = 256 * 2 ** z
+    return ((lon + 180.0) / 360.0 * n,
+            (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n)
+
+
+def map_origin() -> tuple:
+    x0, y0 = _world_px(MAP_BBOX[3], MAP_BBOX[0])
+    x1, y1 = _world_px(MAP_BBOX[1], MAP_BBOX[2])
+    return int(x0), int(y0), int(x1 - x0), int(y1 - y0)
+
+
+def map_xy(lat: float, lon: float) -> tuple:
+    ox, oy, w, h = map_origin()
+    x, y = _world_px(lat, lon)
+    return round(x - ox, 1), round(y - oy, 1)
+
+
+def build_map(cache_dir, fetch=_http):
+    """淡色地図のタイルを並べて北陸全体を1枚にする(1度作ればキャッシュを使う)。"""
+    from PIL import Image
+    cp = cache_dir / f"map_z{MAP_Z}_{'_'.join(str(v) for v in MAP_BBOX)}.jpg"
+    if cp.exists():
+        return Image.open(cp)
+    ox, oy, w, h = map_origin()
+    tx0, ty0, tx1, ty1 = ox // 256, oy // 256, (ox + w) // 256, (oy + h) // 256
+    canvas = Image.new("RGB", ((tx1 - tx0 + 1) * 256, (ty1 - ty0 + 1) * 256), (230, 236, 240))
+    for tx in range(tx0, tx1 + 1):
+        for ty in range(ty0, ty1 + 1):
+            try:
+                tile = Image.open(io.BytesIO(fetch(MAP_URL.format(z=MAP_Z, x=tx, y=ty)))).convert("RGB")
+                canvas.paste(tile, ((tx - tx0) * 256, (ty - ty0) * 256))
+            except Exception as e:
+                print("WARN map tile", tx, ty, e, file=sys.stderr)
+            time.sleep(0.05)
+    im = canvas.crop((ox - tx0 * 256, oy - ty0 * 256, ox - tx0 * 256 + w, oy - ty0 * 256 + h))
+    im.save(cp, "JPEG", quality=85)
+    return im
+
+
+def thumb_from_tex(tex, kind: str):
+    """スポット画像(左320x200が写真)から、ピン用の丸みのある正方形サムネイルを作る。"""
+    from PIL import Image, ImageDraw
+    ph = tex.crop((0, 0, PHOTO_W, PHOTO_H))
+    side = PHOTO_H
+    l = (PHOTO_W - side) // 2
+    sq = ph.crop((l, 0, l + side, side)).resize((THUMB - 12, THUMB - 12), Image.LANCZOS)
+    col = (255, 150, 40) if kind == "food" else (60, 160, 255)
+    cell = Image.new("RGB", (THUMB, THUMB), col)
+    cell.paste(sq, (6, 6))
+    ImageDraw.Draw(cell).rectangle((0, 0, THUMB - 1, THUMB - 1), outline=(255, 255, 255), width=2)
+    return cell
+
+
+def resolve_maps_link(url: str, cache_dir, fetch_redirect=None):
+    """Googleマップのリンク(短縮含む)から緯度経度を取り出す。結果はキャッシュ。"""
+    import urllib.request
+    cf = cache_dir / "maplinks.json"
+    try:
+        memo = json.loads(cf.read_text(encoding="utf-8"))
+    except Exception:
+        memo = {}
+    if url in memo:
+        return tuple(memo[url]) if memo[url] else None
+
+    def parse(u):
+        d = urllib.parse.unquote(u)
+        for pat in (r"!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)",
+                    r"[?&](?:q|query|ll|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)",
+                    r"@(-?\d+\.\d+),(-?\d+\.\d+)"):
+            m = re.search(pat, d)
+            if m:
+                return float(m.group(1)), float(m.group(2))
+        return None
+
+    ll = parse(url)
+    if not ll:
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=20) as r:  # リダイレクトをたどる
+                ll = parse(r.geturl()) or parse(r.read(400000).decode("utf-8", "ignore"))
+        except Exception as e:
+            print("WARN maps link", url, e, file=sys.stderr)
+    if ll and not (34.5 < ll[0] < 39.0 and 135.0 < ll[1] < 140.5):
+        ll = None
+    memo[url] = list(ll) if ll else None
+    cf.write_text(json.dumps(memo, ensure_ascii=False), encoding="utf-8")
+    return ll
+
+
 def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
     """スポットを取得し、画像を public/img/s000.jpg… に書く。(spots, errors, dropped) を返す。"""
     _pip("PIL", "pillow")  # Actions の標準環境には無いので入れる
@@ -449,13 +547,20 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         except Exception as e:
             errors.append(f"form csv: {e}")
     spots = spots[: cfg.get("max_slots", 200)]
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for s in spots:
+        if s.get("form") and not s["lat"]:
+            ll = resolve_maps_link(s["url"], cache_dir)
+            if ll:
+                s["lat"], s["lon"] = ll
 
     img_dir = out_dir / "img"
     img_dir.mkdir(parents=True, exist_ok=True)
     for old in img_dir.glob("s*.jpg"):
         old.unlink()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    result = []
+    from PIL import Image
+    result, thumbs = [], []
     for i, s in enumerate(spots):
         kstr = f"{IMG_VERSION}|{s['kind']}|{s['name']}|{s['lat']:.5f}|{s['lon']:.5f}"
         if s.get("form"):  # マイマップ分は以前のキャッシュをそのまま使えるよう、フォーム分だけ項目を足す
@@ -470,9 +575,34 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                 tex.save(cj, "JPEG", quality=82)
                 cm.write_text(json.dumps({"credit": credit}, ensure_ascii=False), encoding="utf-8")
             (img_dir / f"s{i:03d}.jpg").write_bytes(cj.read_bytes())
+            thumbs.append((i, thumb_from_tex(Image.open(cj).convert("RGB"), s["kind"])))
         except Exception as e:
             errors.append(f"spot image {s['name']}: {e}")
             credit = ""
-        result.append({"i": i, "kind": s["kind"], "pref": s["pref"], "name": s["name"], "desc": s["desc"],
-                       "genre": genre_of(s), "url": maps_url(s), "credit": credit})
+        rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": s["name"], "desc": s["desc"],
+               "genre": genre_of(s), "url": maps_url(s), "credit": credit}
+        if s["lat"]:
+            rec["mx"], rec["my"] = map_xy(s["lat"], s["lon"])
+        result.append(rec)
+
+    # ピン用サムネイルを1枚にまとめる(VRChat の画像読み込みは5秒に1枚なので)
+    try:
+        rows = (len(spots) + ATLAS_COLS - 1) // ATLAS_COLS
+        atlas = Image.new("RGB", (ATLAS_COLS * THUMB, max(1, rows) * THUMB), (40, 40, 40))
+        for i, t in thumbs:
+            atlas.paste(t, ((i % ATLAS_COLS) * THUMB, (i // ATLAS_COLS) * THUMB))
+        atlas.save(img_dir / "atlas.jpg", "JPEG", quality=80)
+    except Exception as e:
+        errors.append(f"atlas: {e}")
+    try:
+        build_map(cache_dir, fetch).save(img_dir / "map.jpg", "JPEG", quality=85)
+    except Exception as e:
+        errors.append(f"map: {e}")
     return result, errors, dropped
+
+
+def map_info(n_spots: int) -> dict:
+    ox, oy, w, h = map_origin()
+    rows = (n_spots + ATLAS_COLS - 1) // ATLAS_COLS
+    return {"w": w, "h": h, "thumb": THUMB, "cols": ATLAS_COLS, "atlas_w": ATLAS_COLS * THUMB,
+            "atlas_h": max(1, rows) * THUMB, "credit": MAP_CREDIT}
