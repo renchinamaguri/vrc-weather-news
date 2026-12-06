@@ -404,21 +404,25 @@ def is_placeholder_credit(credit: str) -> bool:
 
 
 def add_wanted_label(tex, text: str = "画像提供求む..."):
-    """写真エリア(左320x200)の右下に「画像提供求む...」を入れる。"""
-    from PIL import ImageDraw
-    font = _cjk_font(20)
+    """写真エリア(左320x200)の右下に小さく「画像提供求む...」を入れる(2倍で描いて縮小するので滑らか)。"""
+    from PIL import Image, ImageDraw
+    font = _cjk_font(22)
     if font is None:
         print("WARN no CJK font; label skipped", file=sys.stderr)
         return tex
-    tex = tex.copy()
-    d = ImageDraw.Draw(tex)
-    box = d.textbbox((0, 0), text, font=font)
+    S = 2
+    d0 = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    box = d0.textbbox((0, 0), text, font=font)
     w, h = box[2] - box[0], box[3] - box[1]
-    x, y = PHOTO_W - w - 14, PHOTO_H - h - 14
-    d.rounded_rectangle((x - 8, y - 6, x + w + 8, y + h + 8), radius=6, fill=(0, 0, 0, 170) if tex.mode == "RGBA" else (30, 30, 30))
-    d.text((x - box[0], y - box[1]), text, font=font, fill=(255, 255, 255))
-    return tex
-
+    pad_x, pad_y = 8 * S, 6 * S
+    layer = Image.new("RGBA", (w + pad_x * 2, h + pad_y * 2), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    d.rounded_rectangle((0, 0, layer.width - 1, layer.height - 1), radius=6 * S, fill=(0, 0, 0, 170))
+    d.text((pad_x - box[0], pad_y - box[1]), text, font=font, fill=(255, 255, 255, 255))
+    layer = layer.resize((max(1, layer.width // S), max(1, layer.height // S)), Image.LANCZOS)
+    out = tex.convert("RGBA")
+    out.alpha_composite(layer, (PHOTO_W - layer.width - 8, PHOTO_H - layer.height - 8))
+    return out.convert("RGB")
 
 
 def build_image(s: dict, fetch=_http) -> tuple:
