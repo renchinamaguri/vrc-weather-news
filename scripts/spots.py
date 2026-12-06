@@ -386,10 +386,19 @@ def form_photo(s: dict, fetch=_http):
 
 
 _BUDOUX = None
+DESC_COLS = 17.0   # 説明文の1行に入る全角文字数(板の幅350px / 文字20px)
 
 
-def phrase_wrap(text: str) -> str:
-    """文節の切れ目に見えない区切り(ゼロ幅スペース)を入れて、VRChat 側の折り返しが単語の途中で切れないようにする。"""
+def _cw(ch: str) -> float:
+    return 0.55 if ord(ch) < 0x2E80 and not ("\uff00" <= ch <= "\uffef") else 1.0
+
+
+def _tw(t: str) -> float:
+    return sum(_cw(c) for c in t)
+
+
+def phrase_wrap(text: str, cols: float = DESC_COLS) -> str:
+    """文節(BudouX)の切れ目で改行を入れる。VRChat(TextMeshPro)は日本語を文字単位で折り返してしまうため、こちらで折る。"""
     global _BUDOUX
     if not text:
         return text
@@ -397,11 +406,31 @@ def phrase_wrap(text: str) -> str:
         if _BUDOUX is None:
             import budoux
             _BUDOUX = budoux.load_default_japanese_parser()
-        return "\u200b".join(_BUDOUX.parse(text.replace("\u200b", "")))
+        import re
+        out = []
+        for para in text.replace("\u200b", "").split("\n"):
+            toks = []
+            for ph in _BUDOUX.parse(para):
+                toks += re.findall(r"\S+\s*|\s+", ph)    # 英単語はスペースでも区切る
+            line, w = "", 0.0
+            for tok in toks:
+                tw = _tw(tok)
+                if tw > cols:                    # 1語が1行より長いときだけ文字で折る
+                    if line:
+                        out.append(line); line, w = "", 0.0
+                    for ch in tok:
+                        if w + _cw(ch) > cols:
+                            out.append(line); line, w = "", 0.0
+                        line += ch; w += _cw(ch)
+                    continue
+                if line and w + tw > cols:
+                    out.append(line.rstrip()); line, w = "", 0.0
+                line += tok; w += tw
+            out.append(line.rstrip())
+        return "\n".join(out)
     except Exception as e:
         print("WARN phrase_wrap", e, file=sys.stderr)
         return text
-
 
 
 def _cjk_font(size: int):
@@ -649,7 +678,7 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         except Exception as e:
             errors.append(f"spot image {s['name']}: {e}")
             credit = ""
-        rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": phrase_wrap(s["name"]), "desc": phrase_wrap(s["desc"]),
+        rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": s["name"], "desc": phrase_wrap(s["desc"]),
                "genre": genre_of(s), "url": maps_url(s), "credit": credit}
         if s["lat"]:
             rec["mx"], rec["my"] = map_xy(s["lat"], s["lon"])
