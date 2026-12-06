@@ -32,6 +32,8 @@ jobs:
           restore-keys: spots-v1-
       - name: Install libraries
         run: pip install --quiet pillow qrcode pillow-heif
+      - name: Install Japanese font
+        run: sudo apt-get install -y --no-install-recommends fonts-noto-cjk > /dev/null
       - name: Fetch data
         env:
           MAPILLARY_TOKEN: ${{ secrets.MAPILLARY_TOKEN }}

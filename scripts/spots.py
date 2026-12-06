@@ -385,6 +385,42 @@ def form_photo(s: dict, fetch=_http):
     return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s['author']}（投稿）"
 
 
+def _cjk_font(size: int):
+    from PIL import ImageFont
+    import glob
+    for pat in ("/usr/share/fonts/**/NotoSansCJK*Bold*.ttc", "/usr/share/fonts/**/NotoSansCJK*.ttc",
+                "/usr/share/fonts/**/NotoSansCJK*.otf", "/usr/share/fonts/**/*CJK*", "/usr/share/fonts/**/*Gothic*"):
+        for f in sorted(glob.glob(pat, recursive=True)):
+            try:
+                return ImageFont.truetype(f, size)
+            except Exception:
+                continue
+    return None
+
+
+def is_placeholder_credit(credit: str) -> bool:
+    """本物の料理・観光地の写真ではない(道路の写真・航空写真)ときは True。"""
+    return credit.endswith("(Mapillary)") or credit == GSI_LAYERS["photo"][2]
+
+
+def add_wanted_label(tex, text: str = "画像提供求む..."):
+    """写真エリア(左320x200)の右下に「画像提供求む...」を入れる。"""
+    from PIL import ImageDraw
+    font = _cjk_font(20)
+    if font is None:
+        print("WARN no CJK font; label skipped", file=sys.stderr)
+        return tex
+    tex = tex.copy()
+    d = ImageDraw.Draw(tex)
+    box = d.textbbox((0, 0), text, font=font)
+    w, h = box[2] - box[0], box[3] - box[1]
+    x, y = PHOTO_W - w - 14, PHOTO_H - h - 14
+    d.rounded_rectangle((x - 8, y - 6, x + w + 8, y + h + 8), radius=6, fill=(0, 0, 0, 170) if tex.mode == "RGBA" else (30, 30, 30))
+    d.text((x - box[0], y - box[1]), text, font=font, fill=(255, 255, 255))
+    return tex
+
+
+
 def build_image(s: dict, fetch=_http) -> tuple:
     """(合成画像, クレジット文) を返す。"""
     from PIL import Image
@@ -576,7 +612,10 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                 tex, credit = build_image(s, fetch)
                 tex.save(cj, "JPEG", quality=82)
                 cm.write_text(json.dumps({"credit": credit}, ensure_ascii=False), encoding="utf-8")
-            (img_dir / f"s{i:03d}.jpg").write_bytes(cj.read_bytes())
+            if is_placeholder_credit(credit):
+                add_wanted_label(Image.open(cj).convert("RGB")).save(img_dir / f"s{i:03d}.jpg", "JPEG", quality=82)
+            else:
+                (img_dir / f"s{i:03d}.jpg").write_bytes(cj.read_bytes())
             src = Image.open(cj).convert("RGB")
             if credit == GSI_LAYERS["photo"][2] and s["lat"]:  # 航空写真は赤いピン無しの絵をサムネイルに使う
                 ct = cache_dir / f"{key}_t.jpg"
