@@ -104,7 +104,7 @@ def parse_kml(data: bytes, kind: str) -> list:
                 lon, lat = (float(x) for x in coords.split()[0].split(",")[:2])
             except ValueError:
                 continue  # Point 以外(線・面)は対象外
-            out.append({"kind": kind, "pref": pref, "name": name, "desc": _text(desc, 90),
+            out.append({"kind": kind, "pref": pref, "name": name, "desc": _text(desc, 300),
                         "lat": lat, "lon": lon, "media": media})
     return out
 
