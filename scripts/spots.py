@@ -385,6 +385,25 @@ def form_photo(s: dict, fetch=_http):
     return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s['author']}（投稿）"
 
 
+_BUDOUX = None
+
+
+def phrase_wrap(text: str) -> str:
+    """文節の切れ目に見えない区切り(ゼロ幅スペース)を入れて、VRChat 側の折り返しが単語の途中で切れないようにする。"""
+    global _BUDOUX
+    if not text:
+        return text
+    try:
+        if _BUDOUX is None:
+            import budoux
+            _BUDOUX = budoux.load_default_japanese_parser()
+        return "\u200b".join(_BUDOUX.parse(text.replace("\u200b", "")))
+    except Exception as e:
+        print("WARN phrase_wrap", e, file=sys.stderr)
+        return text
+
+
+
 def _cjk_font(size: int):
     from PIL import ImageFont
     import glob
@@ -630,7 +649,7 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         except Exception as e:
             errors.append(f"spot image {s['name']}: {e}")
             credit = ""
-        rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": s["name"], "desc": s["desc"],
+        rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": phrase_wrap(s["name"]), "desc": phrase_wrap(s["desc"]),
                "genre": genre_of(s), "url": maps_url(s), "credit": credit}
         if s["lat"]:
             rec["mx"], rec["my"] = map_xy(s["lat"], s["lon"])

@@ -31,7 +31,7 @@ jobs:
           key: spots-v1-${{ github.run_id }}
           restore-keys: spots-v1-
       - name: Install libraries
-        run: pip install --quiet pillow qrcode pillow-heif
+        run: pip install --quiet pillow qrcode pillow-heif budoux
       - name: Install Japanese font
         run: sudo apt-get install -y --no-install-recommends fonts-noto-cjk > /dev/null
       - name: Fetch data
