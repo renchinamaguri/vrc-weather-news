@@ -386,6 +386,7 @@ def form_photo(s: dict, fetch=_http):
 
 
 _BUDOUX = None
+CLOSERS = set("。、，．）」』】〕｣）!！?？")
 DESC_COLS = 17.0   # 説明文の1行に入る全角文字数(板の幅350px / 文字20px)
 
 
@@ -420,7 +421,10 @@ def phrase_wrap(text: str, cols: float = DESC_COLS) -> str:
                         out.append(line); line, w = "", 0.0
                     for ch in tok:
                         if w + _cw(ch) > cols:
-                            out.append(line); line, w = "", 0.0
+                            carry = ""
+                            if ch in CLOSERS and len(line) > 1:   # 行頭に閉じ括弧・句読点が来ないよう、直前の1文字も一緒に送る
+                                carry, line = line[-1], line[:-1]
+                            out.append(line); line, w = carry, _cw(carry) if carry else 0.0
                         line += ch; w += _cw(ch)
                     continue
                 if line and w + tw > cols:
