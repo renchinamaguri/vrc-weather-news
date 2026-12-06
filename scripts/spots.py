@@ -152,7 +152,7 @@ def _cover(img, w, h):
     return im.crop((l, t, l + w, t + h))
 
 
-def gsi_map(lat: float, lon: float, fetch=_http, layer: str = "std"):
+def gsi_map(lat: float, lon: float, fetch=_http, layer: str = "std", marker: bool = True):
     """国土地理院のタイル(標準地図/航空写真)を並べて 320x200 を切り出し、中央にピンを描く。"""
     from PIL import Image, ImageDraw, ImageFilter
     url, z, _ = GSI_LAYERS[layer]
@@ -174,6 +174,8 @@ def gsi_map(lat: float, lon: float, fetch=_http, layer: str = "std"):
     px, py = cx - x0 * 256, cy - y0 * 256
     left, top = int(px - PHOTO_W / 2), int(py - PHOTO_H / 2)
     im = canvas.crop((left, top, left + PHOTO_W, top + PHOTO_H)).convert("RGBA")
+    if not marker:
+        return im.convert("RGB")
     # ピン(影つき): 先端が中心に来るしずく形
     cxp, cyp = PHOTO_W // 2, PHOTO_H // 2
     sh = Image.new("RGBA", im.size, (0, 0, 0, 0))
@@ -575,7 +577,13 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                 tex.save(cj, "JPEG", quality=82)
                 cm.write_text(json.dumps({"credit": credit}, ensure_ascii=False), encoding="utf-8")
             (img_dir / f"s{i:03d}.jpg").write_bytes(cj.read_bytes())
-            thumbs.append((i, thumb_from_tex(Image.open(cj).convert("RGB"), s["kind"])))
+            src = Image.open(cj).convert("RGB")
+            if credit == GSI_LAYERS["photo"][2] and s["lat"]:  # 航空写真は赤いピン無しの絵をサムネイルに使う
+                ct = cache_dir / f"{key}_t.jpg"
+                if not ct.exists():
+                    gsi_map(s["lat"], s["lon"], fetch, "photo", marker=False).save(ct, "JPEG", quality=82)
+                src = Image.open(ct).convert("RGB")
+            thumbs.append((i, thumb_from_tex(src, s["kind"])))
         except Exception as e:
             errors.append(f"spot image {s['name']}: {e}")
             credit = ""
