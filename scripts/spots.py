@@ -372,6 +372,22 @@ def load_form_spots(csv_url: str, fetch=_http) -> tuple:
     return out, errs
 
 
+def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
+    """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク)。(kind,name) -> Drive の写真ID。"""
+    import csv
+    import io
+    rows = list(csv.reader(io.StringIO(fetch(csv_url, 30).decode("utf-8-sig"))))
+    out = {}
+    for r in rows[1:]:
+        r = (r + [""] * 7)[:7]
+        kind = KIND_JA.get(r[0].strip())
+        name, link = r[2].strip(), r[6].strip()
+        fid = _drive_id(link.split(",")[0])
+        if kind and name and fid:
+            out[(kind, name)] = fid
+    return out
+
+
 def form_photo(s: dict, fetch=_http):
     from PIL import Image, ImageOps
     try:
@@ -382,7 +398,7 @@ def form_photo(s: dict, fetch=_http):
     raw = fetch(f"https://drive.google.com/uc?export=download&id={s['photo_id']}", 40)
     im = Image.open(io.BytesIO(raw))
     im = ImageOps.exif_transpose(im).convert("RGB")
-    return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s['author']}（投稿）"
+    return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s.get('author') or '提供'}（投稿）"
 
 
 _BUDOUX = None
@@ -481,16 +497,23 @@ def build_image(s: dict, fetch=_http) -> tuple:
     """(合成画像, クレジット文) を返す。"""
     from PIL import Image
     photo, credit = None, ""
-    if s.get("form"):
-        photo, credit = form_photo(s, fetch)
-    if photo is None and not s.get("form"):  # グルメも検索する(見つかるのは有名店だけ)
+    own = bool(s.get("form") or s.get("photo_id"))   # 投稿・写真リンクで写真が指定されたもの
+    if own:
+        try:
+            photo, credit = form_photo(s, fetch)
+        except Exception as e:
+            if s.get("form"):
+                raise
+            print("WARN photo link", s["name"], e, file=sys.stderr)   # 共有されていない等 → 自動の写真に戻す
+            own = False
+    if photo is None and not own:  # グルメも検索する(見つかるのは有名店だけ)
         try:
             r = commons_photo(s["lat"], s["lon"], s["name"], fetch, near_ok=(s["kind"] == "sight"))
             if r:
                 photo, credit = r
         except Exception as e:
             print("WARN commons", s["name"], e, file=sys.stderr)
-    if photo is None and not s.get("form"):
+    if photo is None and not own:
         try:
             r = mapillary_photo(s["lat"], s["lon"], s["kind"], fetch)
             if r:
@@ -640,6 +663,19 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
             spots = fs + [x for x in spots if (x["kind"], x["name"]) not in have]
         except Exception as e:
             errors.append(f"form csv: {e}")
+    if cfg.get("photo_csv"):
+        try:
+            _pip("pillow_heif", "pillow-heif")
+        except Exception:
+            pass
+        try:
+            ov = load_photo_overrides(cfg["photo_csv"], fetch)
+            for x in spots:
+                fid = ov.get((x["kind"], x["name"]))
+                if fid and not x.get("form"):
+                    x["photo_id"] = fid
+        except Exception as e:
+            errors.append(f"photo csv: {e}")
     spots = spots[: cfg.get("max_slots", 200)]
     cache_dir.mkdir(parents=True, exist_ok=True)
     for s in spots:
@@ -659,6 +695,8 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         kstr = f"{IMG_VERSION}|{s['kind']}|{s['name']}|{s['lat']:.5f}|{s['lon']:.5f}"
         if s.get("form"):  # マイマップ分は以前のキャッシュをそのまま使えるよう、フォーム分だけ項目を足す
             kstr += f"|{s['photo_id']}|{s['url']}|{s['author']}"
+        elif s.get("photo_id"):
+            kstr += f"|photo|{s['photo_id']}"
         key = hashlib.sha1(kstr.encode()).hexdigest()[:16]
         cj, cm = cache_dir / f"{key}.jpg", cache_dir / f"{key}.json"
         try:
