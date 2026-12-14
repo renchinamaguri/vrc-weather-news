@@ -720,7 +720,7 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         except Exception as e:
             errors.append(f"spot image {s['name']}: {e}")
             credit = ""
-        rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": s["name"], "desc": phrase_wrap(s["desc"]),
+        rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": s["name"], "desc": phrase_wrap(s["desc"]), "desc2": phrase_wrap(s["desc"], 36.0),
                "genre": genre_of(s), "url": maps_url(s), "credit": credit}
         if s["lat"]:
             rec["mx"], rec["my"] = map_xy(s["lat"], s["lon"])
