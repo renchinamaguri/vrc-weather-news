@@ -430,6 +430,8 @@ def form_photo(s: dict, fetch=_http):
         raw = fetch(f"https://drive.google.com/uc?export=download&id={pid}", 40)
     im = Image.open(io.BytesIO(raw))
     im = ImageOps.exif_transpose(im).convert("RGB")
+    if not s.get("form"):
+        return _cover(im, PHOTO_W, PHOTO_H), "写真: 提供"
     return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s.get('author') or '提供'}（投稿）"
 
 
