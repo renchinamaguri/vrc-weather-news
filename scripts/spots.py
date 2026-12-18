@@ -362,11 +362,12 @@ def load_form_spots(csv_url: str, fetch=_http) -> tuple:
             errs.append(f"form {name}: 種類/県が不正"); continue
         if host not in MAP_HOSTS or ("goo.gl" == host and "/maps" not in link):
             errs.append(f"form {name}: Googleマップ以外のリンクのため除外"); continue
-        fid = _drive_id(photo.split(",")[0])
+        fids = [f for f in (_drive_id(p) for p in photo.split(",")) if f][:MAX_PHOTOS]
+        fid = fids[0] if fids else ""
         if not fid:
             errs.append(f"form {name}: 写真がありません"); continue
         out.append({"kind": kind, "pref": pref, "name": _text(name, 40), "desc": _text(desc, 150),
-                    "url": link, "photo_id": fid, "author": _text(author, 20) or "匿名", "ts": ts,
+                    "url": link, "photo_id": fid, "photo_ids": fids, "author": _text(author, 20) or "匿名", "ts": ts,
                     "lat": 0.0, "lon": 0.0, "form": True})
     out.sort(key=lambda x: x["ts"], reverse=True)  # 新しい投稿を優先
     return out, errs
@@ -383,8 +384,21 @@ def _photo_ref(link: str) -> str:
     return _drive_id(link)
 
 
+MAX_PHOTOS = 3   # 1スポットの写真の上限(ワールド側も同じ数だけURLを登録している)
+
+
+def _photo_refs(cell: str) -> list:
+    """1つのセルに並んだ写真リンク(カンマ・改行・空白区切り)を、最大 MAX_PHOTOS 件の参照にする。"""
+    out = []
+    for part in re.split(r"[\s,、]+", cell or ""):
+        ref = _photo_ref(part)
+        if ref and ref not in out:
+            out.append(ref)
+    return out[:MAX_PHOTOS]
+
+
 def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
-    """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク…)。(kind,name) -> 写真の参照。
+    """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク…)。(kind,name) -> 写真の参照のリスト。
     「写真リンク」の列は見出しで探す(見つからなければ7列目)。"""
     import csv
     import io
@@ -397,9 +411,9 @@ def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
         r = r + [""] * (col + 1 - len(r))
         kind = KIND_JA.get(r[0].strip())
         name = r[2].strip()
-        ref = _photo_ref(r[col])
-        if kind and name and ref:
-            out[(kind, name)] = ref
+        refs = _photo_refs(r[col])
+        if kind and name and refs:
+            out[(kind, name)] = refs
     return out
 
 
@@ -558,10 +572,33 @@ def build_image(s: dict, fetch=_http) -> tuple:
     if photo is None:
         layer = "photo"
         photo, credit = gsi_map(s["lat"], s["lon"], fetch, layer), GSI_LAYERS[layer][2]
+    return compose_tex(s, photo), credit
+
+
+def compose_tex(s: dict, photo):
+    """写真(左)と Googleマップの QR(右)を並べた1枚にする。"""
+    from PIL import Image
     tex = Image.new("RGB", (TEX_W, PHOTO_H), (255, 255, 255))
     tex.paste(photo, (0, 0))
     tex.paste(qr_image(maps_url(s)), (PHOTO_W, (PHOTO_H - QR_W) // 2))
-    return tex, credit
+    return tex
+
+
+def extra_images(s: dict, i: int, img_dir, cache_dir, fetch=_http) -> int:
+    """2枚目以降の写真を img/sNNN_1.jpg, sNNN_2.jpg … に書く。書けた枚数を返す。"""
+    n = 0
+    for ref in (s.get("photo_ids") or [])[1:MAX_PHOTOS]:
+        key = hashlib.sha1(f"{IMG_VERSION}|extra|{ref}|{maps_url(s)}".encode()).hexdigest()[:16]
+        cj = cache_dir / f"{key}.jpg"
+        try:
+            if not cj.exists():
+                photo, _ = form_photo(dict(s, photo_id=ref), fetch)
+                compose_tex(s, photo).save(cj, "JPEG", quality=82)
+            n += 1
+            (img_dir / f"s{i:03d}_{n}.jpg").write_bytes(cj.read_bytes())
+        except Exception as e:
+            print("WARN extra photo", s["name"], e, file=sys.stderr)  # 取れなかった分は飛ばす(次回また試す)
+    return n
 
 
 # ---------- 北陸全体の地図とピン用サムネイル ----------
@@ -706,9 +743,10 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         try:
             ov = load_photo_overrides(cfg["photo_csv"], fetch)
             for x in spots:
-                fid = ov.get((x["kind"], x["name"]))  # Drive のID、または Google フォトの共有URL
-                if fid and not x.get("form"):
-                    x["photo_id"] = fid
+                refs = ov.get((x["kind"], x["name"]))  # Drive のID、または Google フォトの共有URL
+                if refs and not x.get("form"):
+                    x["photo_id"] = refs[0]
+                    x["photo_ids"] = refs
         except Exception as e:
             errors.append(f"photo csv: {e}")
     spots = spots[: cfg.get("max_slots", 200)]
@@ -760,6 +798,10 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
             credit = ""
         rec = {"i": i, "kind": s["kind"], "pref": s["pref"], "name": s["name"], "desc": phrase_wrap(s["desc"]), "desc2": phrase_wrap(s["desc"], 36.0),
                "genre": genre_of(s), "url": maps_url(s), "credit": credit}
+        if credit and not s.get("_photo_failed") and len(s.get("photo_ids") or []) > 1:
+            extra = extra_images(s, i, img_dir, cache_dir, fetch)
+            if extra:
+                rec["n"] = 1 + extra   # 写真の枚数(ワールドで自動で切り替える)
         if s["lat"]:
             rec["mx"], rec["my"] = map_xy(s["lat"], s["lon"])
         result.append(rec)
