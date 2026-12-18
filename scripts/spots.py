@@ -398,20 +398,20 @@ def _photo_refs(cell: str) -> list:
 
 
 def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
-    """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク…)。(kind,name) -> 写真の参照のリスト。
-    「写真リンク」の列は見出しで探す(見つからなければ7列目)。"""
+    """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク1〜3…)。(kind,name) -> 写真の参照のリスト。
+    「写真リンク」を含む見出しの列を左から順に読む(見つからなければ7列目)。1つのセルに複数貼っても読む。"""
     import csv
     import io
     rows = list(csv.reader(io.StringIO(fetch(csv_url, 30).decode("utf-8-sig"))))
     if not rows:
         return {}
-    col = next((i for i, h in enumerate(rows[0]) if "写真リンク" in h), 6)
+    cols = [i for i, h in enumerate(rows[0]) if "写真リンク" in h] or [6]   # 写真リンク1〜3 の列(どれも見出しで探す)
     out = {}
     for r in rows[1:]:
-        r = r + [""] * (col + 1 - len(r))
+        r = r + [""] * (max(cols) + 1 - len(r))
         kind = KIND_JA.get(r[0].strip())
         name = r[2].strip()
-        refs = _photo_refs(r[col])
+        refs = _photo_refs(" ".join(r[c] for c in cols))
         if kind and name and refs:
             out[(kind, name)] = refs
     return out
