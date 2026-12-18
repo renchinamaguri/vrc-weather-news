@@ -372,20 +372,48 @@ def load_form_spots(csv_url: str, fetch=_http) -> tuple:
     return out, errs
 
 
+GPHOTOS_HOSTS = ("photos.app.goo.gl", "photos.google.com")
+
+
+def _photo_ref(link: str) -> str:
+    """写真リンクを、Drive のファイルIDか Google フォトの共有URLにする。どちらでもなければ空。"""
+    link = (link or "").split(",")[0].strip()
+    if urllib.parse.urlparse(link).netloc.lower() in GPHOTOS_HOSTS:
+        return link
+    return _drive_id(link)
+
+
 def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
-    """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク)。(kind,name) -> Drive の写真ID。"""
+    """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク…)。(kind,name) -> 写真の参照。
+    「写真リンク」の列は見出しで探す(見つからなければ7列目)。"""
     import csv
     import io
     rows = list(csv.reader(io.StringIO(fetch(csv_url, 30).decode("utf-8-sig"))))
+    if not rows:
+        return {}
+    col = next((i for i, h in enumerate(rows[0]) if "写真リンク" in h), 6)
     out = {}
     for r in rows[1:]:
-        r = (r + [""] * 7)[:7]
+        r = r + [""] * (col + 1 - len(r))
         kind = KIND_JA.get(r[0].strip())
-        name, link = r[2].strip(), r[6].strip()
-        fid = _drive_id(link.split(",")[0])
-        if kind and name and fid:
-            out[(kind, name)] = fid
+        name = r[2].strip()
+        ref = _photo_ref(r[col])
+        if kind and name and ref:
+            out[(kind, name)] = ref
     return out
+
+
+def _gphotos_image(link: str, fetch=_http) -> bytes:
+    """Google フォトの共有リンク(写真1枚、またはアルバムなら表紙)から画像を取る。"""
+    html = fetch(link, 30).decode("utf-8", "replace")
+    m = re.search(r'<meta[^>]+property="og:image"[^>]+content="([^"]+)"', html) \
+        or re.search(r'content="([^"]+)"[^>]+property="og:image"', html)
+    if not m:
+        raise RuntimeError("Google フォトの共有ページに画像が見つかりません")
+    url = m.group(1).replace("&amp;", "&")
+    if "googleusercontent.com" in url:
+        url = re.sub(r"=[^/=]*$", "", url) + "=w1280-h1280"
+    return fetch(url, 40)
 
 
 def form_photo(s: dict, fetch=_http):
@@ -395,7 +423,11 @@ def form_photo(s: dict, fetch=_http):
         pillow_heif.register_heif_opener()
     except Exception:
         pass
-    raw = fetch(f"https://drive.google.com/uc?export=download&id={s['photo_id']}", 40)
+    pid = s["photo_id"]
+    if pid.startswith("http"):
+        raw = _gphotos_image(pid, fetch)
+    else:
+        raw = fetch(f"https://drive.google.com/uc?export=download&id={pid}", 40)
     im = Image.open(io.BytesIO(raw))
     im = ImageOps.exif_transpose(im).convert("RGB")
     return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s.get('author') or '提供'}（投稿）"
@@ -671,7 +703,7 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         try:
             ov = load_photo_overrides(cfg["photo_csv"], fetch)
             for x in spots:
-                fid = ov.get((x["kind"], x["name"]))
+                fid = ov.get((x["kind"], x["name"]))  # Drive のID、または Google フォトの共有URL
                 if fid and not x.get("form"):
                     x["photo_id"] = fid
         except Exception as e:
