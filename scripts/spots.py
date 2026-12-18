@@ -540,6 +540,7 @@ def build_image(s: dict, fetch=_http) -> tuple:
                 raise
             print("WARN photo link", s["name"], e, file=sys.stderr)   # 共有されていない等 → 自動の写真に戻す
             own = False
+            s["_photo_failed"] = True   # この回は自動の写真を使うが、キャッシュせず次回また写真リンクを試す
     if photo is None and not own:  # グルメも検索する(見つかるのは有名店だけ)
         try:
             r = commons_photo(s["lat"], s["lon"], s["name"], fetch, near_ok=(s["kind"] == "sight"))
@@ -751,6 +752,9 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                     gsi_map(s["lat"], s["lon"], fetch, "photo", marker=False).save(ct, "JPEG", quality=82)
                 src = Image.open(ct).convert("RGB")
             thumbs.append((i, thumb_from_tex(src, s["kind"])))
+            if s.get("_photo_failed"):
+                cj.unlink(missing_ok=True)
+                cm.unlink(missing_ok=True)
         except Exception as e:
             errors.append(f"spot image {s['name']}: {e}")
             credit = ""
