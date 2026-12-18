@@ -730,7 +730,7 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         if s.get("form"):  # マイマップ分は以前のキャッシュをそのまま使えるよう、フォーム分だけ項目を足す
             kstr += f"|{s['photo_id']}|{s['url']}|{s['author']}"
         elif s.get("photo_id"):
-            kstr += f"|photo|{s['photo_id']}"
+            kstr += f"|photo2|{s['photo_id']}"
         key = hashlib.sha1(kstr.encode()).hexdigest()[:16]
         cj, cm = cache_dir / f"{key}.jpg", cache_dir / f"{key}.json"
         try:
