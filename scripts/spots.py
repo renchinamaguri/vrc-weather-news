@@ -379,7 +379,8 @@ GPHOTOS_HOSTS = ("photos.app.goo.gl", "photos.google.com")
 def _photo_ref(link: str) -> str:
     """写真リンクを、Drive のファイルIDか Google フォトの共有URLにする。どちらでもなければ空。"""
     link = (link or "").split(",")[0].strip()
-    if urllib.parse.urlparse(link).netloc.lower() in GPHOTOS_HOSTS:
+    host = urllib.parse.urlparse(link).netloc.lower()
+    if host in GPHOTOS_HOSTS or host.endswith(".usercontent.google.com") or host.endswith("googleusercontent.com"):
         return link
     return _drive_id(link)
 
@@ -438,7 +439,9 @@ def form_photo(s: dict, fetch=_http):
     except Exception:
         pass
     pid = s["photo_id"]
-    if pid.startswith("http"):
+    if pid.startswith("http") and "usercontent" in urllib.parse.urlparse(pid).netloc:
+        raw = fetch(pid, 40)   # 画像そのもののURL(「画像アドレスをコピー」したもの)
+    elif pid.startswith("http"):
         raw = _gphotos_image(pid, fetch)
     else:
         raw = fetch(f"https://drive.google.com/uc?export=download&id={pid}", 40)
