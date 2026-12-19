@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -406,12 +407,51 @@ def _photo_ref(link: str) -> str:
 
 MAX_PHOTOS = 3   # 1スポットの写真の上限(ワールド側も同じ数だけURLを登録している)
 
+# リポジトリの photos/ フォルダに置いた写真(GitHub の画面からアップロードしたもの)
+PHOTO_DIR = Path(__file__).resolve().parent.parent / "photos"
+PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
+
+
+def _repo_photos() -> dict:
+    """photos/ の写真を {比較用の名前: [参照…]} にする。名前の末尾の _2, -3, (2) などは同じスポットの2枚目以降。"""
+    out = {}
+    if not PHOTO_DIR.is_dir():
+        return out
+    for f in sorted(PHOTO_DIR.rglob("*")):
+        if not f.is_file() or f.suffix.lower() not in PHOTO_EXTS:
+            continue
+        full = unicodedata.normalize("NFKC", f.stem)
+        m = re.search(r"\s*(?:[_\-](\d{1,2})|[（(](\d{1,2})[)）])$", full)
+        stem = full[: m.start()] if m else full
+        num = int(m.group(1) or m.group(2)) if m else 1
+        out.setdefault(_plain(_sheet_key("", stem)[1]), []).append((num, _file_ref(f)))
+    return {k: [r for _, r in sorted(v)] for k, v in out.items()}
+
+
+def _file_ref(f) -> str:
+    """photos/ の写真の参照。中身が変わればキャッシュも作り直すよう、短いハッシュを付ける。"""
+    h = hashlib.sha1(f.read_bytes()).hexdigest()[:10]
+    return f"file:{f.relative_to(PHOTO_DIR).as_posix()}#{h}"
+
+
+def _named_photo(cell: str) -> str:
+    """シートに書かれたファイル名(photos/ の中)を参照にする。見つからなければ空。"""
+    name = unicodedata.normalize("NFKC", (cell or "").strip()).removeprefix("photos/")
+    if not name or name.startswith("http"):
+        return ""
+    base = name[: -len(Path(name).suffix)] if Path(name).suffix.lower() in PHOTO_EXTS else name
+    cands = [PHOTO_DIR / name] + [PHOTO_DIR / (base + e) for e in sorted(PHOTO_EXTS)]   # 縮小で .jpg に変わっても見つける
+    for f in cands:
+        if f.is_file():
+            return _file_ref(f)
+    return ""
+
 
 def _photo_refs(cell: str) -> list:
     """1つのセルに並んだ写真リンク(カンマ・改行・空白区切り)を、最大 MAX_PHOTOS 件の参照にする。"""
     out = []
-    for part in re.split(r"[\s,、]+", cell or ""):
-        ref = _photo_ref(part)
+    for part in re.split(r"[\n,、]+|\s+(?=https?://)", cell or ""):
+        ref = _photo_ref(part) or _named_photo(part)
         if ref and ref not in out:
             out.append(ref)
     return out[:MAX_PHOTOS]
@@ -488,7 +528,9 @@ def form_photo(s: dict, fetch=_http):
     except Exception:
         pass
     pid = s["photo_id"]
-    if pid.startswith("http") and "usercontent" in urllib.parse.urlparse(pid).netloc:
+    if pid.startswith("file:"):
+        raw = (PHOTO_DIR / pid[5:].split("#")[0]).read_bytes()   # リポジトリの photos/ の写真
+    elif pid.startswith("http") and "usercontent" in urllib.parse.urlparse(pid).netloc:
         raw = fetch(pid, 40)   # 画像そのもののURL(「画像アドレスをコピー」したもの)
     elif pid.startswith("http"):
         raw = _gphotos_image(pid, fetch)
@@ -777,6 +819,14 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                 raw += parse_kml(kc.read_bytes(), m["kind"])
     spots, dropped = clean(raw)
     repl = []
+    try:
+        named = _repo_photos()   # photos/ にスポット名のファイルがあれば、その写真を使う(シートや投稿があればそちらを優先)
+        for x in spots:
+            refs = named.get(_plain(_sheet_key(x["kind"], x["name"])[1]))
+            if refs and not x.get("form"):
+                x["photo_id"], x["photo_ids"] = refs[0], refs[:MAX_PHOTOS]
+    except Exception as e:
+        errors.append(f"photos folder: {e}")
     if cfg.get("form_csv"):
         try:
             _pip("pillow_heif", "pillow-heif")

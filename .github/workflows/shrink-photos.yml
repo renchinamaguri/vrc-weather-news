@@ -1,0 +1,49 @@
+name: Shrink uploaded photos
+
+on:
+  push:
+    branches: [main]
+    paths: ["photos/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  shrink:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Shrink
+        run: |
+          pip install -q pillow pillow-heif
+          python3 - <<'PY'
+          import pathlib
+          from PIL import Image, ImageOps
+          import pillow_heif
+          pillow_heif.register_heif_opener()
+          MAX, LIMIT = 1600, 700_000
+          for f in sorted(pathlib.Path("photos").rglob("*")):
+              if f.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}:
+                  continue
+              im = Image.open(f)
+              heic = f.suffix.lower() in {".heic", ".heif"}
+              if not heic and max(im.size) <= MAX and f.stat().st_size <= LIMIT:
+                  continue
+              im = ImageOps.exif_transpose(im).convert("RGB")
+              im.thumbnail((MAX, MAX))
+              out = f.with_suffix(".jpg")
+              im.save(out, "JPEG", quality=85)
+              if out != f:
+                  f.unlink()
+              print("shrunk", f, "->", out, out.stat().st_size)
+          PY
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A photos
+          git diff --cached --quiet || (git commit -m "Shrink uploaded photos" && git push)
