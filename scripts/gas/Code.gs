@@ -1,6 +1,7 @@
 // 「既存スポット」の「写真リンク1〜3」列のセルに貼った写真（セル内の画像）を、GitHub の photos/sheet/ に送る。
 // 送った写真は「スポット名.jpg」「スポット名_2.jpg」…になり、その欄の写真としてボードに使われる。
-// 送ったあとはセルの画像を =IMAGE(GitHub の写真) に置き換えるので、スプレッドシート（Googleドライブ）の容量を使わない。
+// Google フォトの共有リンクを書いた欄も、その写真を GitHub に送る。
+// 送ったあとはセルを =IMAGE(GitHub の写真) に置き換え、行を高くしてサムネ風に表示する（シートは写真を持たない）。
 // 写真を消したり URL に書き換えたりすると、GitHub の写真も消す。
 // 準備: プロジェクトの設定 → スクリプト プロパティ に GITHUB_TOKEN を登録する。
 
@@ -39,6 +40,9 @@ function installTrigger() {
   SpreadsheetApp.getActive().toast('写真を貼ると自動で GitHub に送られるようになりました', '写真', 5);
 }
 
+const ROW_HEIGHT = 120;   // 写真のある行の高さ（サムネ風に大きく表示）
+const COL_WIDTH = 200;   // 写真リンク列の幅
+
 function uploadRange_(range, force) {
   const token = PropertiesService.getScriptProperties().getProperty('GITHUB_TOKEN');
   if (!token) throw new Error('スクリプト プロパティに GITHUB_TOKEN がありません');
@@ -53,35 +57,63 @@ function uploadRange_(range, force) {
     photoCols.forEach((c, k) => {
       if (c < range.getColumn() || c >= range.getColumn() + range.getNumColumns()) return;
       const cell = sh.getRange(r, c);
-      if (/^=IMAGE\(/i.test(cell.getFormula())) return;   // 送り済み（GitHub の写真を表示しているだけ）
-      const v = cell.getValue();
       const note = String(cell.getNote());
-      if (!v || v.valueType !== SpreadsheetApp.ValueType.IMAGE) {
-        if (force && note.indexOf('GitHub: ') === 0) {   // 写真を消した・URL にした → GitHub の写真も消す
-          deleteFile_(token, note.slice(8).trim());
+      if (/^=IMAGE\(/i.test(cell.getFormula())) {   // 送り済み（GitHub の写真を表示しているだけ）
+        bigRow_(sh, r);
+        return;
+      }
+      const v = cell.getValue();
+      const isImage = v && v.valueType === SpreadsheetApp.ValueType.IMAGE;
+      const text = isImage ? '' : String(v || '').trim();
+      const gphotos = /^https?:\/\/(photos\.app\.goo\.gl|photos\.google\.com\/share)\//.test(text);
+      if (!isImage && !gphotos) {
+        if (force && note.indexOf('GitHub: ') === 0) {   // 写真を消した・別の URL にした → GitHub の写真も消す
+          deleteFile_(token, note.split('\n')[0].slice(8).trim());
           cell.clearNote();
         }
         return;
       }
-      if (!force && note.indexOf('GitHub: ') === 0) {   // 送り済みなのに画像が残っていれば、表示だけに置き換える
-        cell.setFormula('=IMAGE("' + rawUrl_(note.slice(8).trim()) + '")');
+      if (isImage && !force && note.indexOf('GitHub: ') === 0) {   // 送り済みなのに画像が残っていれば、表示だけに置き換える
+        cell.setFormula('=IMAGE("' + rawUrl_(note.split('\n')[0].slice(8).trim()) + '")');
+        bigRow_(sh, r);
         return;
       }
       const name = String(sh.getRange(r, nameCol).getValue()).replace(/[\\/:*?"<>|#]/g, '_').trim();
       if (!name) return;
-      const url = v.getContentUrl();
-      if (!url) return;
-      const bytes = UrlFetchApp.fetch(url, {
-        headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-      }).getBlob().getBytes();
+      let bytes;
+      if (isImage) {
+        const url = v.getContentUrl();
+        if (!url) return;
+        bytes = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } }).getBlob().getBytes();
+      } else {
+        bytes = gphotosImage_(text);   // Google フォトの共有リンク → その写真
+        if (!bytes) { cell.setNote('写真を取り出せませんでした（共有リンクか確認してください）'); return; }
+      }
       const path = 'photos/sheet/' + name + (k ? '_' + (k + 1) : '') + '.jpg';
-      putFile_(token, path, bytes, 'Photo pasted in the sheet: ' + name + (k ? ' ' + (k + 1) : ''));
-      cell.setNote('GitHub: ' + path);
-      cell.setFormula('=IMAGE("' + rawUrl_(path) + '")');   // 画像をシートから外して、GitHub の写真を表示する
+      putFile_(token, path, bytes, 'Photo from the sheet: ' + name + (k ? ' ' + (k + 1) : ''));
+      cell.setNote('GitHub: ' + path + (gphotos ? '\n元のリンク: ' + text : ''));
+      cell.setFormula('=IMAGE("' + rawUrl_(path) + '")');   // シートには写真を持たず、GitHub の写真を表示する
+      bigRow_(sh, r);
       sent++;
     });
   }
+  photoCols.forEach(c => { if (sh.getColumnWidth(c) < COL_WIDTH) sh.setColumnWidth(c, COL_WIDTH); });
   return sent;
+}
+
+function bigRow_(sh, r) {
+  if (sh.getRowHeight(r) < ROW_HEIGHT) sh.setRowHeight(r, ROW_HEIGHT);
+}
+
+// Google フォトの共有ページから写真（アルバムなら表紙）を取り出す
+function gphotosImage_(link) {
+  const res = UrlFetchApp.fetch(link, { muteHttpExceptions: true, followRedirects: true });
+  if (res.getResponseCode() !== 200) return null;
+  const m = res.getContentText().match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/);
+  if (!m) return null;
+  const img = m[1].replace(/&amp;/g, '&').replace(/=[^\/=]*$/, '') + '=w1600-h1600';
+  const got = UrlFetchApp.fetch(img, { muteHttpExceptions: true });
+  return got.getResponseCode() === 200 ? got.getBlob().getBytes() : null;
 }
 
 function putFile_(token, path, bytes, message) {
