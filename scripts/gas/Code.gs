@@ -1,10 +1,11 @@
-// 「既存スポット」の「写真を貼る1〜3」列に貼った写真を、GitHub の photos/sheet/ に送る。
-// 送った写真はスポット名のファイル名になり、ボードの写真として使われる（写真リンクより優先）。
+// 「既存スポット」の「写真リンク1〜3」列のセルに貼った写真（セル内の画像）を、GitHub の photos/sheet/ に送る。
+// 送った写真は「スポット名.jpg」「スポット名_2.jpg」…になり、その欄の写真としてボードに使われる。
+// 写真を消したり URL に書き換えたりすると、GitHub の写真も消す。
 // 準備: プロジェクトの設定 → スクリプト プロパティ に GITHUB_TOKEN を登録する。
 
 const REPO = 'renchinamaguri/vrc-weather-news';
 const SHEET_NAME = '既存スポット';
-const PHOTO_HEADER = '写真を貼る';
+const PHOTO_HEADER = '写真リンク';
 
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('写真')
@@ -52,8 +53,15 @@ function uploadRange_(range, force) {
       if (c < range.getColumn() || c >= range.getColumn() + range.getNumColumns()) return;
       const cell = sh.getRange(r, c);
       const v = cell.getValue();
-      if (!v || v.valueType !== SpreadsheetApp.ValueType.IMAGE) return;
-      if (!force && String(cell.getNote()).indexOf('GitHub:') === 0) return;
+      const note = String(cell.getNote());
+      if (!v || v.valueType !== SpreadsheetApp.ValueType.IMAGE) {
+        if (force && note.indexOf('GitHub: ') === 0) {   // 写真を消した・URL にした → GitHub の写真も消す
+          deleteFile_(token, note.slice(8).trim());
+          cell.clearNote();
+        }
+        return;
+      }
+      if (!force && note.indexOf('GitHub:') === 0) return;
       const name = String(sh.getRange(r, nameCol).getValue()).replace(/[\\/:*?"<>|#]/g, '_').trim();
       if (!name) return;
       const url = v.getContentUrl();
@@ -83,4 +91,16 @@ function putFile_(token, path, bytes, message) {
   if (res.getResponseCode() >= 300) {
     throw new Error('GitHub ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
   }
+}
+
+function deleteFile_(token, path) {
+  const api = 'https://api.github.com/repos/' + REPO + '/contents/' + path.split('/').map(encodeURIComponent).join('/');
+  const headers = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
+  const got = UrlFetchApp.fetch(api, { headers: headers, muteHttpExceptions: true });
+  if (got.getResponseCode() !== 200) return;
+  UrlFetchApp.fetch(api, {
+    method: 'delete', headers: headers, contentType: 'application/json',
+    payload: JSON.stringify({ message: 'Remove photo removed from the sheet: ' + path, sha: JSON.parse(got.getContentText()).sha }),
+    muteHttpExceptions: true,
+  });
 }

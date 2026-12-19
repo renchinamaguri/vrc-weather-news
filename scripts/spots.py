@@ -412,7 +412,7 @@ PHOTO_DIR = Path(__file__).resolve().parent.parent / "photos"
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
 
 
-def _repo_photos(sheet: bool = False) -> dict:
+def _repo_photos(sheet: bool = False, slots: bool = False) -> dict:
     """photos/ の写真を {比較用の名前: [参照…]} にする。名前の末尾の _2, -3, (2) などは同じスポットの2枚目以降。
     sheet=True なら、スプレッドシートに貼った写真(Apps Script が photos/sheet/ に置く)だけを見る。"""
     out = {}
@@ -427,8 +427,8 @@ def _repo_photos(sheet: bool = False) -> dict:
         m = re.search(r"\s*(?:[_\-](\d{1,2})|[（(](\d{1,2})[)）])$", full)
         stem = full[: m.start()] if m else full
         num = int(m.group(1) or m.group(2)) if m else 1
-        out.setdefault(_plain(_sheet_key("", stem)[1]), []).append((num, _file_ref(f)))
-    return {k: [r for _, r in sorted(v)] for k, v in out.items()}
+        out.setdefault(_plain(_sheet_key("", stem)[1]), {}).setdefault(num, _file_ref(f))
+    return {k: [v[n] for n in sorted(v)] for k, v in out.items()} if not slots else out
 
 
 def _file_ref(f) -> str:
@@ -487,12 +487,19 @@ def load_sheet_overrides(csv_url: str, fetch=_http) -> tuple:
     gcol = next((i for i, h in enumerate(rows[0]) if h.strip() == "系列"), -1)   # 同じ系列の店は写真を分け合う
     dcol = next((i for i, h in enumerate(rows[0]) if h.strip() == "紹介文"), -1)
     out, group_refs, members, descs = {}, {}, [], {}
+    pasted = _repo_photos(sheet=True, slots=True)
     for r in rows[1:]:
         r = r + [""] * (max(cols + [gcol, dcol]) + 1 - len(r))
         kind = KIND_JA.get(r[0].strip())
         name = r[2].strip()
         group = r[gcol].strip() if gcol >= 0 else ""
-        refs = _photo_refs(" ".join(r[c] for c in cols))
+        # 写真リンク1〜3: URL かファイル名。セルに写真を貼った欄は、Apps Script が photos/sheet/ に置いた写真を使う
+        mine = pasted.get(_plain(_sheet_key(kind or "", name)[1]), {})
+        parts = []
+        for k, c in enumerate(cols):
+            got = _photo_refs(r[c])
+            parts += got if got else ([mine[k + 1]] if k + 1 in mine else [])
+        refs = list(dict.fromkeys(parts))[:MAX_PHOTOS]
         if not (kind and name):
             continue
         if dcol >= 0 and r[dcol].strip():
@@ -860,15 +867,6 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                     x["photo_ids"] = refs
         except Exception as e:
             errors.append(f"photo csv: {e}")
-    try:
-        pasted = _repo_photos(sheet=True)   # シートに貼った写真は、写真リンクより優先する
-        for x in spots:
-            refs = pasted.get(_plain(_sheet_key(x["kind"], x["name"])[1]))
-            if refs and not x.get("form"):
-                x["photo_id"], x["photo_ids"] = refs[0], refs[:MAX_PHOTOS]
-                x.pop("photo_author", None)
-    except Exception as e:
-        errors.append(f"photos/sheet: {e}")
     done = set()
     for r in repl:   # 承認された写真の差し替え投稿(新しいものを優先。シートの写真リンクより優先する)
         x = _find_spot(spots, r["kind"], r["name"])
