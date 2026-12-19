@@ -398,7 +398,22 @@ def _photo_refs(cell: str) -> list:
     return out[:MAX_PHOTOS]
 
 
+def _sheet_key(kind: str, name: str) -> tuple:
+    """シートとマイマップの名前を突き合わせるキー。先頭の【休館中】などは無視する。"""
+    return kind, re.sub(r"^【[^】]*】", "", name).strip()
+
+
+def _plain(text: str) -> str:
+    """紹介文が同じか比べるために、空白と改行を除く。"""
+    return re.sub(r"\s+", "", text or "")
+
+
 def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
+    return load_sheet_overrides(csv_url, fetch)[0]
+
+
+def load_sheet_overrides(csv_url: str, fetch=_http) -> tuple:
+    """既存スポット表から (写真の参照, 紹介文) の2つの辞書を返す。キーは _sheet_key。"""
     """既存スポット用の写真リンク表(種類,県,スポット名,…,写真リンク1〜3…)。(kind,name) -> 写真の参照のリスト。
     「写真リンク」を含む見出しの列を左から順に読む(見つからなければ7列目)。1つのセルに複数貼っても読む。"""
     import csv
@@ -408,15 +423,19 @@ def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
         return {}
     cols = [i for i, h in enumerate(rows[0]) if "写真リンク" in h] or [6]   # 写真リンク1〜3 の列(どれも見出しで探す)
     gcol = next((i for i, h in enumerate(rows[0]) if h.strip() == "系列"), -1)   # 同じ系列の店は写真を分け合う
-    out, group_refs, members = {}, {}, []
+    dcol = next((i for i, h in enumerate(rows[0]) if h.strip() == "紹介文"), -1)
+    out, group_refs, members, descs = {}, {}, [], {}
     for r in rows[1:]:
-        r = r + [""] * (max(cols + [gcol]) + 1 - len(r))
+        r = r + [""] * (max(cols + [gcol, dcol]) + 1 - len(r))
         kind = KIND_JA.get(r[0].strip())
         name = r[2].strip()
         group = r[gcol].strip() if gcol >= 0 else ""
         refs = _photo_refs(" ".join(r[c] for c in cols))
         if not (kind and name):
             continue
+        if dcol >= 0 and r[dcol].strip():
+            descs[_sheet_key(kind, name)] = r[dcol].strip()
+        kind, name = _sheet_key(kind, name)
         if refs:
             out[(kind, name)] = refs     # 自分の行に写真があれば、それを使う(系列から分けたいとき)
             if group and group not in group_refs:
@@ -426,7 +445,7 @@ def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
     for key, group in members:          # 写真の無い行は、同じ系列で最初に写真がある行のものを使う
         if group in group_refs:
             out[key] = group_refs[group]
-    return out
+    return out, descs
 
 
 def _gphotos_image(link: str, fetch=_http) -> bytes:
@@ -755,9 +774,13 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         except Exception:
             pass
         try:
-            ov = load_photo_overrides(cfg["photo_csv"], fetch)
+            ov, descs = load_sheet_overrides(cfg["photo_csv"], fetch)
             for x in spots:
-                refs = ov.get((x["kind"], x["name"]))  # Drive のID、または Google フォトの共有URL
+                key = _sheet_key(x["kind"], x["name"])
+                d = descs.get(key)   # シートで書き換えた紹介文(マイマップと同じなら何もしない)
+                if d and not x.get("form") and _plain(d) != _plain(x["desc"]):
+                    x["desc"] = _text(d, 300)
+                refs = ov.get(key)  # Drive のID、または Google フォトの共有URL
                 if refs and not x.get("form"):
                     x["photo_id"] = refs[0]
                     x["photo_ids"] = refs
