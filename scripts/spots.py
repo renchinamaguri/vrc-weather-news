@@ -348,37 +348,67 @@ def _drive_id(url: str) -> str:
 
 
 def load_form_spots(csv_url: str, fetch=_http) -> tuple:
-    """公開CSV(スポット名,種類,県,Googleマップのリンク,紹介文,写真,投稿者名,タイムスタンプ,投稿の種類)を読む。
-    (新しいスポット, エラー, 既存スポットの写真差し替え) を返す。"""
+    """公開CSV(フォームの回答のうち掲載OKの行)を、見出しの名前で読む。
+    (新しいスポット, エラー, 既存スポットの修正の提案) を返す。"""
     import csv
     import io
     import urllib.parse
     rows = list(csv.reader(io.StringIO(fetch(csv_url, 30).decode("utf-8-sig"))))
+    if not rows:
+        return [], [], []
+    head = [h.strip() for h in rows[0]]
+
+    def col(*names, prefix=False):
+        for n in names:
+            for i, h in enumerate(head):
+                if (h.startswith(n) if prefix else h == n):
+                    return i
+        return -1
+    ix = {
+        "name": col("スポット名"), "kind": col("種類"), "pref": col("県"), "link": col("Googleマップのリンク"),
+        "desc": col("紹介文"), "photo": col("写真"), "author": col("投稿者名（ボード", "投稿者名", prefix=True),
+        "ts": col("タイムスタンプ"), "mode": col("投稿の種類"),
+        "new_name": col("修正後のスポット名", prefix=True), "new_link": col("修正後のGoogleマップ", prefix=True),
+        "new_desc": col("修正後の紹介文", prefix=True), "new_photo": col("差し替える写真", prefix=True),
+        "new_author": col("投稿者名（修正", prefix=True),
+    }
+
+    def get(r, k):
+        i = ix[k]
+        return r[i].strip() if 0 <= i < len(r) else ""
+
+    def photo_ids(v):
+        return [f for f in (_drive_id(p) for p in v.split(",")) if f][:MAX_PHOTOS]
+
     out, errs, repl = [], [], []
     for r in rows[1:]:
-        r = (r + [""] * 9)[:9]
-        name, kind_ja, pref, link, desc, photo, author, ts, mode = [x.strip() for x in r]
+        name, kind_ja, mode, ts = get(r, "name"), get(r, "kind"), get(r, "mode"), get(r, "ts")
         if not name:
             continue
         kind = KIND_JA.get(kind_ja)
-        if "差し替え" in mode:   # 既存スポットの写真を差し替える投稿
-            fids = [f for f in (_drive_id(p) for p in photo.split(",")) if f][:MAX_PHOTOS]
-            if not kind or not fids:
-                errs.append(f"form 差し替え {name}: 種類か写真がありません"); continue
-            repl.append({"kind": kind, "name": name, "photo_ids": fids, "author": _text(author, 20) or "匿名", "ts": ts})
+        if "修正" in mode or "差し替え" in mode:   # 既存スポットの修正の提案(写真・名前・場所・紹介文)
+            fids = photo_ids(get(r, "new_photo") or get(r, "photo"))
+            item = {"kind": kind, "name": name, "photo_ids": fids, "ts": ts,
+                    "new_name": get(r, "new_name"), "new_link": get(r, "new_link"), "new_desc": get(r, "new_desc"),
+                    "author": _text(get(r, "new_author") or get(r, "author"), 20) or "匿名"}
+            if not kind:
+                errs.append(f"form 修正 {name}: 種類がありません"); continue
+            if not (fids or item["new_name"] or item["new_link"] or item["new_desc"]):
+                errs.append(f"form 修正 {name}: 修正する内容がありません"); continue
+            repl.append(item)
             continue
+        pref, link, desc = get(r, "pref"), get(r, "link"), get(r, "desc")
         host = urllib.parse.urlparse(link).netloc.lower()
         if not kind or pref not in ("新潟", "富山", "石川", "福井"):
             errs.append(f"form {name}: 種類/県が不正"); continue
         if host not in MAP_HOSTS or ("goo.gl" == host and "/maps" not in link):
             errs.append(f"form {name}: Googleマップ以外のリンクのため除外"); continue
-        fids = [f for f in (_drive_id(p) for p in photo.split(",")) if f][:MAX_PHOTOS]
-        fid = fids[0] if fids else ""
-        if not fid:
+        fids = photo_ids(get(r, "photo"))
+        if not fids:
             errs.append(f"form {name}: 写真がありません"); continue
         out.append({"kind": kind, "pref": pref, "name": _text(name, 40), "desc": _text(desc, 150),
-                    "url": link, "photo_id": fid, "photo_ids": fids, "author": _text(author, 20) or "匿名", "ts": ts,
-                    "lat": 0.0, "lon": 0.0, "form": True})
+                    "url": link, "photo_id": fids[0], "photo_ids": fids, "author": _text(get(r, "author"), 20) or "匿名",
+                    "ts": ts, "lat": 0.0, "lon": 0.0, "form": True})
     out.sort(key=lambda x: x["ts"], reverse=True)  # 新しい投稿を優先
     repl.sort(key=lambda x: x["ts"], reverse=True)
     return out, errs, repl
@@ -870,14 +900,28 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         except Exception as e:
             errors.append(f"photo csv: {e}")
     done = set()
-    for r in repl:   # 承認された写真の差し替え投稿(新しいものを優先。シートの写真リンクより優先する)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for r in repl:   # 承認された修正の提案(新しいものを優先。シートの写真リンク・紹介文より優先する)
         x = _find_spot(spots, r["kind"], r["name"])
         if x is None:
             errors.append(f"form 差し替え {r['name']}: 既存スポットが見つかりません"); continue
         if id(x) in done:
             continue
         done.add(id(x))
-        x["photo_id"], x["photo_ids"], x["photo_author"] = r["photo_ids"][0], r["photo_ids"], r["author"]
+        if r["photo_ids"]:
+            x["photo_id"], x["photo_ids"], x["photo_author"] = r["photo_ids"][0], r["photo_ids"], r["author"]
+        if r["new_desc"]:
+            x["desc"] = _text(r["new_desc"], 300)
+        if r["new_link"]:
+            host = urllib.parse.urlparse(r["new_link"]).netloc.lower()
+            ll = resolve_maps_link(r["new_link"], cache_dir) if host in MAP_HOSTS else None
+            if ll:
+                x["lat"], x["lon"] = ll
+                x["url"] = r["new_link"]
+            else:
+                errors.append(f"form 修正 {r['name']}: 場所のリンクを読めませんでした")
+        if r["new_name"]:
+            x["name"] = _text(r["new_name"], 40)
     spots = spots[: cfg.get("max_slots", 200)]
     cache_dir.mkdir(parents=True, exist_ok=True)
     for s in spots:
