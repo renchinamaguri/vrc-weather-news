@@ -84,7 +84,7 @@ function uploadRange_(range, force) {
       if (isImage) {
         const url = v.getContentUrl();
         if (!url) return;
-        bytes = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } }).getBlob().getBytes();
+        bytes = fetch_(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } }).getBlob().getBytes();
       } else {
         bytes = gphotosImage_(text);   // Google フォトの共有リンク → その写真
         if (!bytes) { cell.setNote('写真を取り出せませんでした（共有リンクか確認してください）'); return; }
@@ -107,12 +107,12 @@ function bigRow_(sh, r) {
 
 // Google フォトの共有ページから写真（アルバムなら表紙）を取り出す
 function gphotosImage_(link) {
-  const res = UrlFetchApp.fetch(link, { muteHttpExceptions: true, followRedirects: true });
+  const res = fetch_(link, { muteHttpExceptions: true, followRedirects: true });
   if (res.getResponseCode() !== 200) return null;
   const m = res.getContentText().match(/<meta[^>]+property="og:image"[^>]+content="([^"]+)"/);
   if (!m) return null;
   const img = m[1].replace(/&amp;/g, '&').replace(/=[^\/=]*$/, '') + '=w1600-h1600';
-  const got = UrlFetchApp.fetch(img, { muteHttpExceptions: true });
+  const got = fetch_(img, { muteHttpExceptions: true });
   return got.getResponseCode() === 200 ? got.getBlob().getBytes() : null;
 }
 
@@ -120,9 +120,9 @@ function putFile_(token, path, bytes, message) {
   const api = 'https://api.github.com/repos/' + REPO + '/contents/' + path.split('/').map(encodeURIComponent).join('/');
   const headers = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
   const body = { message: message, content: Utilities.base64Encode(bytes) };
-  const got = UrlFetchApp.fetch(api, { headers: headers, muteHttpExceptions: true });
+  const got = fetch_(api, { headers: headers, muteHttpExceptions: true });
   if (got.getResponseCode() === 200) body.sha = JSON.parse(got.getContentText()).sha;  // 同じ名前があれば上書き
-  const res = UrlFetchApp.fetch(api, {
+  const res = fetch_(api, {
     method: 'put', headers: headers, contentType: 'application/json',
     payload: JSON.stringify(body), muteHttpExceptions: true,
   });
@@ -134,9 +134,9 @@ function putFile_(token, path, bytes, message) {
 function deleteFile_(token, path) {
   const api = 'https://api.github.com/repos/' + REPO + '/contents/' + path.split('/').map(encodeURIComponent).join('/');
   const headers = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
-  const got = UrlFetchApp.fetch(api, { headers: headers, muteHttpExceptions: true });
+  const got = fetch_(api, { headers: headers, muteHttpExceptions: true });
   if (got.getResponseCode() !== 200) return;
-  UrlFetchApp.fetch(api, {
+  fetch_(api, {
     method: 'delete', headers: headers, contentType: 'application/json',
     payload: JSON.stringify({ message: 'Remove photo removed from the sheet: ' + path, sha: JSON.parse(got.getContentText()).sha }),
     muteHttpExceptions: true,
@@ -145,4 +145,12 @@ function deleteFile_(token, path) {
 
 function rawUrl_(path) {
   return 'https://raw.githubusercontent.com/' + REPO + '/main/' + path.split('/').map(encodeURIComponent).join('/');
+}
+
+// 通信の一時的な失敗（Address unavailable など）は少し待って3回まで試す
+function fetch_(url, opts) {
+  for (let i = 0; ; i++) {
+    try { return UrlFetchApp.fetch(url, opts || {}); }
+    catch (e) { if (i >= 2) throw e; Utilities.sleep(2000 * (i + 1)); }
+  }
 }
