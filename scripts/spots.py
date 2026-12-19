@@ -345,18 +345,25 @@ def _drive_id(url: str) -> str:
 
 
 def load_form_spots(csv_url: str, fetch=_http) -> tuple:
-    """公開CSV(スポット名,種類,県,Googleマップのリンク,紹介文,写真,投稿者名,タイムスタンプ)を読む。"""
+    """公開CSV(スポット名,種類,県,Googleマップのリンク,紹介文,写真,投稿者名,タイムスタンプ,投稿の種類)を読む。
+    (新しいスポット, エラー, 既存スポットの写真差し替え) を返す。"""
     import csv
     import io
     import urllib.parse
     rows = list(csv.reader(io.StringIO(fetch(csv_url, 30).decode("utf-8-sig"))))
-    out, errs = [], []
+    out, errs, repl = [], [], []
     for r in rows[1:]:
-        r = (r + [""] * 8)[:8]
-        name, kind_ja, pref, link, desc, photo, author, ts = [x.strip() for x in r]
+        r = (r + [""] * 9)[:9]
+        name, kind_ja, pref, link, desc, photo, author, ts, mode = [x.strip() for x in r]
         if not name:
             continue
         kind = KIND_JA.get(kind_ja)
+        if "差し替え" in mode:   # 既存スポットの写真を差し替える投稿
+            fids = [f for f in (_drive_id(p) for p in photo.split(",")) if f][:MAX_PHOTOS]
+            if not kind or not fids:
+                errs.append(f"form 差し替え {name}: 種類か写真がありません"); continue
+            repl.append({"kind": kind, "name": name, "photo_ids": fids, "author": _text(author, 20) or "匿名", "ts": ts})
+            continue
         host = urllib.parse.urlparse(link).netloc.lower()
         if not kind or pref not in ("新潟", "富山", "石川", "福井"):
             errs.append(f"form {name}: 種類/県が不正"); continue
@@ -370,7 +377,19 @@ def load_form_spots(csv_url: str, fetch=_http) -> tuple:
                     "url": link, "photo_id": fid, "photo_ids": fids, "author": _text(author, 20) or "匿名", "ts": ts,
                     "lat": 0.0, "lon": 0.0, "form": True})
     out.sort(key=lambda x: x["ts"], reverse=True)  # 新しい投稿を優先
-    return out, errs
+    repl.sort(key=lambda x: x["ts"], reverse=True)
+    return out, errs, repl
+
+
+def _find_spot(spots: list, kind: str, name: str):
+    """差し替え投稿のスポット名から、既存スポットを探す(空白・【】の違いや部分一致も許す)。"""
+    want = _plain(_sheet_key(kind, name)[1])
+    cands = [x for x in spots if x["kind"] == kind and not x.get("form")]
+    for test in (lambda n: n == want, lambda n: want and (want in n or n in want)):
+        hit = [x for x in cands if test(_plain(_sheet_key(kind, x["name"])[1]))]
+        if len(hit) == 1:
+            return hit[0]
+    return None
 
 
 GPHOTOS_HOSTS = ("photos.app.goo.gl", "photos.google.com")
@@ -478,7 +497,8 @@ def form_photo(s: dict, fetch=_http):
     im = Image.open(io.BytesIO(raw))
     im = ImageOps.exif_transpose(im).convert("RGB")
     if not s.get("form"):
-        return _cover(im, PHOTO_W, PHOTO_H), "写真: 提供"
+        who = s.get("photo_author")
+        return _cover(im, PHOTO_W, PHOTO_H), (f"写真: {who}（投稿）" if who else "写真: 提供")
     return _cover(im, PHOTO_W, PHOTO_H), f"写真: {s.get('author') or '提供'}（投稿）"
 
 
@@ -756,13 +776,14 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
             if kc.exists():
                 raw += parse_kml(kc.read_bytes(), m["kind"])
     spots, dropped = clean(raw)
+    repl = []
     if cfg.get("form_csv"):
         try:
             _pip("pillow_heif", "pillow-heif")
         except Exception:
             pass
         try:
-            fs, ferr = load_form_spots(cfg["form_csv"], fetch)
+            fs, ferr, repl = load_form_spots(cfg["form_csv"], fetch)
             errors += ferr
             have = {(x["kind"], x["name"]) for x in fs}
             spots = fs + [x for x in spots if (x["kind"], x["name"]) not in have]
@@ -786,6 +807,15 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                     x["photo_ids"] = refs
         except Exception as e:
             errors.append(f"photo csv: {e}")
+    done = set()
+    for r in repl:   # 承認された写真の差し替え投稿(新しいものを優先。シートの写真リンクより優先する)
+        x = _find_spot(spots, r["kind"], r["name"])
+        if x is None:
+            errors.append(f"form 差し替え {r['name']}: 既存スポットが見つかりません"); continue
+        if id(x) in done:
+            continue
+        done.add(id(x))
+        x["photo_id"], x["photo_ids"], x["photo_author"] = r["photo_ids"][0], r["photo_ids"], r["author"]
     spots = spots[: cfg.get("max_slots", 200)]
     cache_dir.mkdir(parents=True, exist_ok=True)
     for s in spots:
@@ -806,7 +836,7 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         if s.get("form"):  # マイマップ分は以前のキャッシュをそのまま使えるよう、フォーム分だけ項目を足す
             kstr += f"|{s['photo_id']}|{s['url']}|{s['author']}"
         elif s.get("photo_id"):
-            kstr += f"|photo2|{s['photo_id']}"
+            kstr += f"|photo2|{s['photo_id']}|{s.get('photo_author', '')}"
         key = hashlib.sha1(kstr.encode()).hexdigest()[:16]
         cj, cm = cache_dir / f"{key}.jpg", cache_dir / f"{key}.json"
         try:
