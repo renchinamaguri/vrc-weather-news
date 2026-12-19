@@ -83,6 +83,8 @@ def parse_kml(data: bytes, kind: str) -> list:
             if ch.tag.endswith("}name") or ch.tag == "name":
                 fname = (ch.text or "").strip()
                 break
+        if any(w in fname for w in ("下書き", "非公開")):
+            continue   # 名前に「下書き」「非公開」が入ったレイヤーはボードに出さない
         pref = next((p for p in PREF_BOX if p in fname), "")
         for pm in folder:
             if not (pm.tag.endswith("}Placemark") or pm.tag == "Placemark"):
