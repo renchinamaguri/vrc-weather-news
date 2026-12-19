@@ -1,5 +1,6 @@
 // 「既存スポット」の「写真リンク1〜3」列のセルに貼った写真（セル内の画像）を、GitHub の photos/sheet/ に送る。
 // 送った写真は「スポット名.jpg」「スポット名_2.jpg」…になり、その欄の写真としてボードに使われる。
+// 送ったあとはセルの画像を =IMAGE(GitHub の写真) に置き換えるので、スプレッドシート（Googleドライブ）の容量を使わない。
 // 写真を消したり URL に書き換えたりすると、GitHub の写真も消す。
 // 準備: プロジェクトの設定 → スクリプト プロパティ に GITHUB_TOKEN を登録する。
 
@@ -52,6 +53,7 @@ function uploadRange_(range, force) {
     photoCols.forEach((c, k) => {
       if (c < range.getColumn() || c >= range.getColumn() + range.getNumColumns()) return;
       const cell = sh.getRange(r, c);
+      if (/^=IMAGE\(/i.test(cell.getFormula())) return;   // 送り済み（GitHub の写真を表示しているだけ）
       const v = cell.getValue();
       const note = String(cell.getNote());
       if (!v || v.valueType !== SpreadsheetApp.ValueType.IMAGE) {
@@ -61,7 +63,10 @@ function uploadRange_(range, force) {
         }
         return;
       }
-      if (!force && note.indexOf('GitHub:') === 0) return;
+      if (!force && note.indexOf('GitHub: ') === 0) {   // 送り済みなのに画像が残っていれば、表示だけに置き換える
+        cell.setFormula('=IMAGE("' + rawUrl_(note.slice(8).trim()) + '")');
+        return;
+      }
       const name = String(sh.getRange(r, nameCol).getValue()).replace(/[\\/:*?"<>|#]/g, '_').trim();
       if (!name) return;
       const url = v.getContentUrl();
@@ -72,6 +77,7 @@ function uploadRange_(range, force) {
       const path = 'photos/sheet/' + name + (k ? '_' + (k + 1) : '') + '.jpg';
       putFile_(token, path, bytes, 'Photo pasted in the sheet: ' + name + (k ? ' ' + (k + 1) : ''));
       cell.setNote('GitHub: ' + path);
+      cell.setFormula('=IMAGE("' + rawUrl_(path) + '")');   // 画像をシートから外して、GitHub の写真を表示する
       sent++;
     });
   }
@@ -103,4 +109,8 @@ function deleteFile_(token, path) {
     payload: JSON.stringify({ message: 'Remove photo removed from the sheet: ' + path, sha: JSON.parse(got.getContentText()).sha }),
     muteHttpExceptions: true,
   });
+}
+
+function rawUrl_(path) {
+  return 'https://raw.githubusercontent.com/' + REPO + '/main/' + path.split('/').map(encodeURIComponent).join('/');
 }
