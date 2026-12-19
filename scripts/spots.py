@@ -846,6 +846,8 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         try:
             data = fetch(f"https://www.google.com/maps/d/kml?mid={m['mid']}&forcekml=1", 40)
             got = parse_kml(data, m["kind"])
+            withm = [x["name"] for x in got if x.get("media")]
+            print(f"mymaps {m['kind']}: {len(got)} spots, {len(withm)} with photos: {'、'.join(withm[:60])}")
             # 荒らし・誤削除対策: 前回より半分以下に減ったら、前回の正常なデータを使う
             prev = parse_kml(kc.read_bytes(), m["kind"]) if kc.exists() else []
             if prev and len(got) < len(prev) * 0.5:
