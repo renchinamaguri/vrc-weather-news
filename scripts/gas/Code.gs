@@ -1,0 +1,86 @@
+// 「既存スポット」の「写真を貼る1〜3」列に貼った写真を、GitHub の photos/sheet/ に送る。
+// 送った写真はスポット名のファイル名になり、ボードの写真として使われる（写真リンクより優先）。
+// 準備: プロジェクトの設定 → スクリプト プロパティ に GITHUB_TOKEN を登録する。
+
+const REPO = 'renchinamaguri/vrc-weather-news';
+const SHEET_NAME = '既存スポット';
+const PHOTO_HEADER = '写真を貼る';
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('写真')
+    .addItem('貼った写真をGitHubへ送る', 'uploadPastedPhotos')
+    .addItem('貼ったら自動で送るように設定', 'installTrigger')
+    .addToUi();
+}
+
+// 編集されたら、その範囲の写真をすぐ送る（installTrigger で登録する）
+function onEditUpload(e) {
+  const range = e && e.range;
+  if (!range || range.getSheet().getName() !== SHEET_NAME) return;
+  uploadRange_(range, true);
+}
+
+// 貼ってある写真のうち、まだ送っていないものを全部送る（メニューから）
+function uploadPastedPhotos() {
+  const sh = SpreadsheetApp.getActive().getSheetByName(SHEET_NAME);
+  const last = sh.getLastRow();
+  if (last < 2) return;
+  const n = uploadRange_(sh.getRange(2, 1, last - 1, sh.getLastColumn()), false);
+  SpreadsheetApp.getActive().toast(n + ' 枚を GitHub に送りました', '写真', 5);
+}
+
+function installTrigger() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'onEditUpload')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('onEditUpload').forSpreadsheet(SpreadsheetApp.getActive()).onEdit().create();
+  SpreadsheetApp.getActive().toast('写真を貼ると自動で GitHub に送られるようになりました', '写真', 5);
+}
+
+function uploadRange_(range, force) {
+  const token = PropertiesService.getScriptProperties().getProperty('GITHUB_TOKEN');
+  if (!token) throw new Error('スクリプト プロパティに GITHUB_TOKEN がありません');
+  const sh = range.getSheet();
+  const header = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String);
+  const nameCol = header.indexOf('スポット名') + 1;
+  const photoCols = [];
+  header.forEach((h, i) => { if (h.indexOf(PHOTO_HEADER) === 0) photoCols.push(i + 1); });
+  let sent = 0;
+  for (let r = range.getRow(); r < range.getRow() + range.getNumRows(); r++) {
+    if (r < 2) continue;
+    photoCols.forEach((c, k) => {
+      if (c < range.getColumn() || c >= range.getColumn() + range.getNumColumns()) return;
+      const cell = sh.getRange(r, c);
+      const v = cell.getValue();
+      if (!v || v.valueType !== SpreadsheetApp.ValueType.IMAGE) return;
+      if (!force && String(cell.getNote()).indexOf('GitHub:') === 0) return;
+      const name = String(sh.getRange(r, nameCol).getValue()).replace(/[\\/:*?"<>|#]/g, '_').trim();
+      if (!name) return;
+      const url = v.getContentUrl();
+      if (!url) return;
+      const bytes = UrlFetchApp.fetch(url, {
+        headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+      }).getBlob().getBytes();
+      const path = 'photos/sheet/' + name + (k ? '_' + (k + 1) : '') + '.jpg';
+      putFile_(token, path, bytes, 'Photo pasted in the sheet: ' + name + (k ? ' ' + (k + 1) : ''));
+      cell.setNote('GitHub: ' + path);
+      sent++;
+    });
+  }
+  return sent;
+}
+
+function putFile_(token, path, bytes, message) {
+  const api = 'https://api.github.com/repos/' + REPO + '/contents/' + path.split('/').map(encodeURIComponent).join('/');
+  const headers = { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json' };
+  const body = { message: message, content: Utilities.base64Encode(bytes) };
+  const got = UrlFetchApp.fetch(api, { headers: headers, muteHttpExceptions: true });
+  if (got.getResponseCode() === 200) body.sha = JSON.parse(got.getContentText()).sha;  // 同じ名前があれば上書き
+  const res = UrlFetchApp.fetch(api, {
+    method: 'put', headers: headers, contentType: 'application/json',
+    payload: JSON.stringify(body), muteHttpExceptions: true,
+  });
+  if (res.getResponseCode() >= 300) {
+    throw new Error('GitHub ' + res.getResponseCode() + ': ' + res.getContentText().slice(0, 200));
+  }
+}
