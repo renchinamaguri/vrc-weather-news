@@ -412,13 +412,16 @@ PHOTO_DIR = Path(__file__).resolve().parent.parent / "photos"
 PHOTO_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
 
 
-def _repo_photos() -> dict:
-    """photos/ の写真を {比較用の名前: [参照…]} にする。名前の末尾の _2, -3, (2) などは同じスポットの2枚目以降。"""
+def _repo_photos(sheet: bool = False) -> dict:
+    """photos/ の写真を {比較用の名前: [参照…]} にする。名前の末尾の _2, -3, (2) などは同じスポットの2枚目以降。
+    sheet=True なら、スプレッドシートに貼った写真(Apps Script が photos/sheet/ に置く)だけを見る。"""
     out = {}
     if not PHOTO_DIR.is_dir():
         return out
     for f in sorted(PHOTO_DIR.rglob("*")):
         if not f.is_file() or f.suffix.lower() not in PHOTO_EXTS:
+            continue
+        if (f.relative_to(PHOTO_DIR).parts[0] == "sheet") != sheet:
             continue
         full = unicodedata.normalize("NFKC", f.stem)
         m = re.search(r"\s*(?:[_\-](\d{1,2})|[（(](\d{1,2})[)）])$", full)
@@ -857,6 +860,15 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
                     x["photo_ids"] = refs
         except Exception as e:
             errors.append(f"photo csv: {e}")
+    try:
+        pasted = _repo_photos(sheet=True)   # シートに貼った写真は、写真リンクより優先する
+        for x in spots:
+            refs = pasted.get(_plain(_sheet_key(x["kind"], x["name"])[1]))
+            if refs and not x.get("form"):
+                x["photo_id"], x["photo_ids"] = refs[0], refs[:MAX_PHOTOS]
+                x.pop("photo_author", None)
+    except Exception as e:
+        errors.append(f"photos/sheet: {e}")
     done = set()
     for r in repl:   # 承認された写真の差し替え投稿(新しいものを優先。シートの写真リンクより優先する)
         x = _find_spot(spots, r["kind"], r["name"])
