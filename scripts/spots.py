@@ -407,14 +407,25 @@ def load_photo_overrides(csv_url: str, fetch=_http) -> dict:
     if not rows:
         return {}
     cols = [i for i, h in enumerate(rows[0]) if "写真リンク" in h] or [6]   # 写真リンク1〜3 の列(どれも見出しで探す)
-    out = {}
+    gcol = next((i for i, h in enumerate(rows[0]) if h.strip() == "系列"), -1)   # 同じ系列の店は写真を分け合う
+    out, group_refs, members = {}, {}, []
     for r in rows[1:]:
-        r = r + [""] * (max(cols) + 1 - len(r))
+        r = r + [""] * (max(cols + [gcol]) + 1 - len(r))
         kind = KIND_JA.get(r[0].strip())
         name = r[2].strip()
+        group = r[gcol].strip() if gcol >= 0 else ""
         refs = _photo_refs(" ".join(r[c] for c in cols))
-        if kind and name and refs:
-            out[(kind, name)] = refs
+        if not (kind and name):
+            continue
+        if refs:
+            out[(kind, name)] = refs     # 自分の行に写真があれば、それを使う(系列から分けたいとき)
+            if group and group not in group_refs:
+                group_refs[group] = refs
+        elif group:
+            members.append(((kind, name), group))
+    for key, group in members:          # 写真の無い行は、同じ系列で最初に写真がある行のものを使う
+        if group in group_refs:
+            out[key] = group_refs[group]
     return out
 
 
