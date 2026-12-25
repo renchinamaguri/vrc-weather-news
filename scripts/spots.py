@@ -761,7 +761,7 @@ def map_origin() -> tuple:
 def map_xy(lat: float, lon: float) -> tuple:
     ox, oy, w, h = map_origin()
     x, y = _world_px(lat, lon)
-    return round(x - ox, 1), round(y - oy, 1)
+    return round(x - ox, 4), round(y - oy, 4)   # 細かい地図まで拡大するので、約1m の精度で渡す
 
 
 def build_map(cache_dir, fetch=_http):
@@ -994,11 +994,20 @@ def build_all(cfg: dict, out_dir: Path, cache_dir: Path, fetch=_http) -> tuple:
         build_map(cache_dir, fetch).save(img_dir / "map.jpg", "JPEG", quality=85)
     except Exception as e:
         errors.append(f"map: {e}")
+    try:   # 拡大したとき用の細かい地図
+        import tiles
+        _TILE_IDS[:] = tiles.build(spots, img_dir, Path(__file__).resolve().parent.parent / ".mapcache", _world_px, MAP_URL, fetch)
+    except Exception as e:
+        errors.append(f"map tiles: {e}")
     return result, errors, dropped
+
+
+_TILE_IDS = []
 
 
 def map_info(n_spots: int) -> dict:
     ox, oy, w, h = map_origin()
     rows = (n_spots + ATLAS_COLS - 1) // ATLAS_COLS
     return {"w": w, "h": h, "thumb": THUMB, "cols": ATLAS_COLS, "atlas_w": ATLAS_COLS * THUMB,
-            "atlas_h": max(1, rows) * THUMB, "credit": MAP_CREDIT}
+            "atlas_h": max(1, rows) * THUMB, "credit": MAP_CREDIT,
+            "ox": ox, "oy": oy, "tiles": _TILE_IDS}
