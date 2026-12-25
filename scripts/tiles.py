@@ -68,7 +68,7 @@ def make(z: int, gx: int, gy: int, url: str, fetch, pool) -> bytes:
     if not got:
         return b""
     b = io.BytesIO()
-    im.save(b, "JPEG", quality=82, subsampling=0, optimize=True)
+    im.save(b, "JPEG", quality=74, subsampling=2, optimize=True)
     return b.getvalue()
 
 
